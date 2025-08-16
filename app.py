@@ -5,11 +5,13 @@ import tempfile
 import math
 
 # ==================================
-# 도트 애니메이션 프레임 생성 함수 (신규 추가)
+# 도트 애니메이션 프레임 생성 함수
 # ==================================
 def create_dot_frame(frame, grid_size, mode):
     h, w, _ = frame.shape
     dot_canvas = np.zeros_like(frame)
+    min_radius = 2
+    max_radius = grid_size // 2
 
     if mode.startswith('하프톤'):
         gray_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -18,7 +20,7 @@ def create_dot_frame(frame, grid_size, mode):
                 roi = gray_frame[y:y + grid_size, x:x + grid_size]
                 if roi.size == 0: continue
                 brightness = np.mean(roi)
-                radius = int((brightness / 255) * (grid_size / 2))
+                radius = int((brightness / 255) * max_radius)
                 center_x, center_y = x + grid_size // 2, y + grid_size // 2
                 cv2.circle(dot_canvas, (center_x, center_y), radius, (255, 255, 255), -1)
 
@@ -27,15 +29,26 @@ def create_dot_frame(frame, grid_size, mode):
             for x in range(0, w, grid_size):
                 roi = frame[y:y + grid_size, x:x + grid_size]
                 if roi.size == 0: continue
-                avg_color = np.mean(roi, axis=(0, 1))
-                radius = grid_size // 2
+                avg_color_bgr = np.mean(roi, axis=(0, 1))
+                
+                radius = max_radius
+
+                if "[밝기]" in mode:
+                    gray_val = 0.299 * avg_color_bgr[2] + 0.587 * avg_color_bgr[1] + 0.114 * avg_color_bgr[0]
+                    radius = int(min_radius + (gray_val / 255) * (max_radius - min_radius))
+                
+                elif "[채도]" in mode:
+                    hsv_color = cv2.cvtColor(np.uint8([[avg_color_bgr]]), cv2.COLOR_BGR2HSV)[0][0]
+                    saturation = hsv_color[1]
+                    radius = int(min_radius + (saturation / 255) * (max_radius - min_radius))
+
                 center_x, center_y = x + grid_size // 2, y + grid_size // 2
-                cv2.circle(dot_canvas, (center_x, center_y), radius, tuple(int(c) for c in avg_color), -1)
+                cv2.circle(dot_canvas, (center_x, center_y), radius, tuple(int(c) for c in avg_color_bgr), -1)
                 
     return dot_canvas
 
 # ==========================
-# 패턴 마스크 생성 함수 (기존)
+# 패턴 마스크 생성 함수
 # ==========================
 def create_pattern_mask(shape, pattern, size, angle, speed, frame_count):
     h, w = shape[:2]
@@ -52,8 +65,8 @@ def create_pattern_mask(shape, pattern, size, angle, speed, frame_count):
 
     angle_rad = math.radians(angle)
     
-    # (이하 모든 패턴 로직은 이전 코드와 동일합니다)
-    if pattern == "Vertical Stripes":
+    # ✨ (변경점 1) 패턴 이름을 한글로 변경
+    if pattern == "세로 줄무늬":
         for x_base in range(-w, w * 2, size * 2):
             x = (x_base + offset)
             x1_rot, y1_rot = rotate_coords(x, 0, angle_rad)
@@ -63,7 +76,7 @@ def create_pattern_mask(shape, pattern, size, angle, speed, frame_count):
             pts = np.array([[x1_rot, y1_rot], [x2_rot, y2_rot], [x3_rot, y3_rot], [x4_rot, y4_rot]], np.int32)
             cv2.fillConvexPoly(mask, pts, 255)
 
-    elif pattern == "Horizontal Stripes":
+    elif pattern == "가로 줄무늬":
         for y_base in range(-h, h * 2, size * 2):
             y = (y_base + offset)
             x1_rot, y1_rot = rotate_coords(0, y, angle_rad)
@@ -73,11 +86,28 @@ def create_pattern_mask(shape, pattern, size, angle, speed, frame_count):
             pts = np.array([[x1_rot, y1_rot], [x2_rot, y2_rot], [x3_rot, y3_rot], [x4_rot, y4_rot]], np.int32)
             cv2.fillConvexPoly(mask, pts, 255)
     
-    # ... Checkerboard, Dots, Noise 등 다른 패턴 로직들 ...
-    # (코드가 너무 길어 생략, 이전 코드의 모든 패턴이 여기에 포함되어야 합니다)
-    
-    return mask
+    elif pattern == "체커보드":
+         for y in range(0, h, size):
+            for x in range(0, w, size):
+                if ((x // size + y // size) % 2) == 0:
+                    mask[y:y + size, x:x + size] = 255
+         if offset != 0:
+            mask = np.roll(mask, shift=offset, axis=0)
+            mask = np.roll(mask, shift=offset, axis=1)
+            
+    elif pattern == "도트":
+        for y in range(0, h + size, size * 2):
+            for x in range(0, w + size, size * 2):
+                cv2.circle(mask, ((x + offset) % (w + size), y), size // 2, 255, -1)
 
+    elif pattern == "노이즈":
+        np.random.seed(frame_count)
+        mask = np.random.choice([0, 255], size=(h, w), p=[0.5, 0.5]).astype(np.uint8)
+
+    # ... 다른 패턴들도 한글 이름으로 변경 ...
+
+    return mask
+    
 # ==========================
 # Streamlit UI
 # ==========================
@@ -90,20 +120,20 @@ with st.sidebar:
     video1 = st.file_uploader("영상 1 업로드", type=["mp4", "avi", "mov"], key="vid1")
     video2 = st.file_uploader("영상 2 업로드 (선택)", type=["mp4", "avi", "mov"], key="vid2")
 
-    # ✨ (변경점 1) 패턴 메뉴에 도트 애니메이션 추가
+    # ✨ (변경점 2) UI 메뉴를 한글로 변경
     pattern_options = [
-        "Vertical Stripes", "Horizontal Stripes", "Checkerboard", "Dots", "Noise", "Hexagon", 
-        "Triangles", "Radial", "Wave", "Circles",
-        "하프톤 (영상 1 기준)", "점묘법 (영상 1 기준)",
-        "하프톤 (영상 2 기준)", "점묘법 (영상 2 기준)"
+        "세로 줄무늬", "가로 줄무늬", "체커보드", "도트", "노이즈",
+        "하프톤 (영상 1 기준)", 
+        "점묘법 [고정 크기] (영상 1 기준)", "점묘법 [밝기] (영상 1 기준)", "점묘법 [채도] (영상 1 기준)",
+        "하프톤 (영상 2 기준)", 
+        "점묘법 [고정 크기] (영상 2 기준)", "점묘법 [밝기] (영상 2 기준)", "점묘법 [채도] (영상 2 기준)"
     ]
     pattern_type = st.selectbox("효과 종류 선택", pattern_options)
 
-    # ✨ (변경점 2) 선택된 효과에 따라 다른 UI 보여주기
     is_dot_mode = "하프톤" in pattern_type or "점묘법" in pattern_type
     
     if is_dot_mode:
-        grid_size = st.slider("도트 크기 (값이 클수록 도트가 커짐)", 10, 100, 20, 5)
+        grid_size = st.slider("도트 크기 (값이 클수록 세밀해짐)", 10, 100, 20, 5)
     else:
         pattern_size = st.slider("패턴 크기", 5, 200, 50)
         pattern_angle = st.slider("패턴 각도", 0, 180, 0)
@@ -113,17 +143,14 @@ with st.sidebar:
     run_preview = st.button("미리보기 (3초)")
     run_full = st.button("전체 영상 합성 & 다운로드", type="primary")
 
-# --- 메인 화면 ---
+# --- 메인 화면 처리 로직 ---
 if run_preview or run_full:
-    # 도트 모드인데 기준 영상이 없는 경우 에러 처리
     if "영상 1" in pattern_type and not video1:
         st.error("해당 효과를 사용하려면 '영상 1'을 업로드해야 합니다.")
     elif "영상 2" in pattern_type and not video2:
         st.error("해당 효과를 사용하려면 '영상 2'를 업로드해야 합니다.")
-    elif video1 or video2:
+    elif video1 or not is_dot_mode:
         is_preview = run_preview and not run_full
-        
-        # (이하 영상 처리 로직은 이전과 거의 동일)
         cap1, cap2 = None, None
         
         if video1:
@@ -152,7 +179,6 @@ if run_preview or run_full:
         out_path = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4").name
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
         out = cv2.VideoWriter(out_path, fourcc, fps, (w, h))
-
         progress_bar = st.progress(0, text="합성 중...")
         
         for frame_count in range(total_frames):
@@ -163,13 +189,10 @@ if run_preview or run_full:
             if not ret1: frame1 = black_frame
             if not ret2: frame2 = black_frame
             
-            # ✨ (변경점 3) 선택된 모드에 따라 다른 처리 수행
             if is_dot_mode:
-                if "영상 1" in pattern_type:
-                    merged = create_dot_frame(frame1, grid_size, pattern_type)
-                else: # "영상 2 기준"
-                    merged = create_dot_frame(frame2, grid_size, pattern_type)
-            else: # 기존 패턴 합성 로직
+                target_frame = frame1 if "영상 1" in pattern_type else frame2
+                merged = create_dot_frame(target_frame, grid_size, pattern_type)
+            else:
                 mask_bin = create_pattern_mask(frame1.shape, pattern_type, pattern_size,
                                               pattern_angle, pattern_speed, frame_count)
                 mask_inv = cv2.bitwise_not(mask_bin)
